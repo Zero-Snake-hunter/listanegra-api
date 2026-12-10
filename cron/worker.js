@@ -30,7 +30,9 @@ async function actualizar(env) {
 
 // Ping cada 10 min: Render gratis duerme tras 15 min sin tráfico; así la
 // primera consulta del día no tarda ~1 min. No falla el cron si la API no responde.
-const CRON_PING = "*/10 * * * *";
+// Solo de 12:00 a 05:59 UTC (06:00-23:59 en Ciudad de México): de noche deja dormir
+// a Render y ahorra ~180 h/mes de las 750 gratis.
+const CRON_PING = "*/10 0-5,12-23 * * *";
 
 async function ping(env) {
   const api = env.API_URL.replace(/\/$/, "");

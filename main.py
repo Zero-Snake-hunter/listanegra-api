@@ -1185,7 +1185,7 @@ def url_pdf(valor: str) -> str:
 # Desde 2026 el SAT publica los PDF en www.sat.gob.mx/minisitio/...; antes en omawww.
 PDF_RE = re.compile(
     r"https?://(?:omawww\.sat\.gob\.mx|www\.sat\.gob\.mx/minisitio)/"
-    r"(?:informacionfiscal|documentossat|cifras_sat)/Documents/[^\s\"'><]+\.pdf",
+    r"(?:informacionfiscal|documentossat|cifras_sat)/Documents/[\w\-.%]+\.pdf(?![\w/?#])",
     re.IGNORECASE,
 )
 NUM_RE = re.compile(r"(?<!\d)(\d{4,6})(?!\d)")
@@ -1211,6 +1211,10 @@ def extraer_mapas(html: str):
         if not m:
             continue
         url = m.group(0)
+        if ".." in url:
+            continue
+        esquema, resto = url.split("://", 1)
+        url = esquema.lower() + "://" + resto
         num = numero_oficio(url.rsplit("/", 1)[-1])
         if not num:
             continue
@@ -1251,7 +1255,18 @@ async def actualizar_mapa_oficios():
     except Exception as e:
         print(f"[{datetime.now()}] Error al actualizar mapa: {e} — usando mapa hardcodeado")
 
+_candado_listado = asyncio.Lock()
+
 async def actualizar_listado():
+    """Evita dos descargas a la vez (scheduler interno, cron externo o arranque):
+    ambas reescribirían contribuyentes_tmp al mismo tiempo."""
+    if _candado_listado.locked():
+        print(f"[{datetime.now()}] Ya hay una actualización del listado en curso; se omite esta")
+        return
+    async with _candado_listado:
+        await _actualizar_listado()
+
+async def _actualizar_listado():
     print(f"[{datetime.now()}] Descargando listado SAT...")
     try:
         async with httpx.AsyncClient(timeout=120) as h:
