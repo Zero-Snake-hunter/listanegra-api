@@ -11,7 +11,7 @@ pandas: descarga el listado 69-B del SAT y responde consultas por RFC.
 | GET | `/status` | Total de registros, fecha de actualización y oficios mapeados |
 | GET | `/buscar/{rfc}` | Registros del RFC en el listado |
 | GET | `/oficio/{num}` | URL del oficio y del anexo en PDF (o la página del SAT) |
-| GET | `/actualizar-oficios` | Vuelve a leer la página del SAT para los mapas de oficios |
+| POST | `/actualizar-oficios` | Vuelve a leer la página del SAT y **suma** los oficios nuevos a los mapas (también corre en cada arranque). Requiere la cabecera `X-Actualizar-Token` |
 | POST | `/actualizar` | Descarga el listado y los oficios en segundo plano. Requiere la cabecera `X-Actualizar-Token` |
 
 ## Deploy en Render

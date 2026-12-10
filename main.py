@@ -1174,52 +1174,99 @@ ANEXOS_MAP = {
     "42915": "anexo1_oficio42915_19dic2014.pdf",
 }
 
-# Mapas en memoria (se actualizan desde la página SAT cada lunes)
+# Mapas en memoria (se actualizan desde la página SAT cada lunes).
+# Valores: nombre de archivo (se arma con BASE_PDF) o URL completa (los del scraping).
 oficios_map: dict = dict(OFICIOS_MAP)
 anexos_map: dict  = dict(ANEXOS_MAP)
+
+def url_pdf(valor: str) -> str:
+    return valor if valor.startswith(("http://", "https://")) else BASE_PDF + valor
+
+# Desde 2026 el SAT publica los PDF en www.sat.gob.mx/minisitio/...; antes en omawww.
+PDF_RE = re.compile(
+    r"https?://(?:omawww\.sat\.gob\.mx|www\.sat\.gob\.mx/minisitio)/"
+    r"(?:informacionfiscal|documentossat|cifras_sat)/Documents/[\w\-.%]+\.pdf(?![\w/?#])",
+    re.IGNORECASE,
+)
+NUM_RE = re.compile(r"(?<!\d)(\d{4,6})(?!\d)")
+ANIO_RE = re.compile(r"(?:19|20)\d{2}")
+
+def numero_oficio(fname: str):
+    """Primer número de 4-6 dígitos que no sea un año. Ej.: Oficio_500_05_2017_38731.pdf
+    → 38731. Si solo hay años (Anexo1_30_abril_2014.pdf, anexo general) → None."""
+    for n in NUM_RE.findall(fname):
+        if not ANIO_RE.fullmatch(n):
+            return n
+    return None
+
+def extraer_mapas(html: str):
+    """Devuelve ({num: url} oficios, {num: url} anexos) de la página del SAT.
+    Oficio y anexo se distinguen por el texto del enlace."""
+    from bs4 import BeautifulSoup
+    soup = BeautifulSoup(html, "html.parser")
+    nuevo_o, nuevo_a = {}, {}
+    for a in soup.find_all("a", href=True):
+        href, text = a["href"].strip(), a.get_text(strip=True).lower()
+        m = PDF_RE.search(href)
+        if not m:
+            continue
+        url = m.group(0)
+        if ".." in url:
+            continue
+        esquema, resto = url.split("://", 1)
+        url = esquema.lower() + "://" + resto
+        num = numero_oficio(url.rsplit("/", 1)[-1])
+        if not num:
+            continue
+        if "oficio" in text:
+            nuevo_o.setdefault(num, url)
+        elif "anexo" in text:
+            nuevo_a.setdefault(num, url)
+    return nuevo_o, nuevo_a
 
 async def actualizar_mapa_oficios():
     """Actualiza los mapas descargando la página del SAT (best-effort)"""
     global oficios_map, anexos_map
     print(f"[{datetime.now()}] Actualizando mapa de oficios...")
     try:
-        from bs4 import BeautifulSoup
         headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
             "Accept": "text/html,application/xhtml+xml",
             "Accept-Language": "es-MX,es;q=0.9",
         }
-        async with httpx.AsyncClient(timeout=30) as h:
+        async with httpx.AsyncClient(timeout=30, follow_redirects=True) as h:
             r = await h.get(SAT_PAGE, headers=headers)
-        soup = BeautifulSoup(r.text, "html.parser")
-        PDF_RE = re.compile(
-            r"omawww\.sat\.gob\.mx/(?:informacionfiscal|documentossat|cifras_sat)/Documents/([^\s\"'><]+\.pdf)",
-            re.IGNORECASE
-        )
-        NUM_RE = re.compile(r"(?:^|[_/])(\d{4,6})(?:[_.]|$)")
-        nuevo_o, nuevo_a = {}, {}
-        for a in soup.find_all("a", href=True):
-            href, text = a["href"], a.get_text(strip=True).lower()
-            m = PDF_RE.search(href)
-            if not m: continue
-            fname = m.group(1)
-            nm = NUM_RE.search(fname)
-            if not nm: continue
-            num = nm.group(1)
-            if "oficio" in text:
-                nuevo_o.setdefault(num, fname)
-            elif "anexo" in text:
-                nuevo_a.setdefault(num, fname)
-        if nuevo_o:
-            oficios_map = nuevo_o
-            anexos_map  = nuevo_a
-            print(f"[{datetime.now()}] Mapa actualizado: {len(oficios_map)} oficios, {len(anexos_map)} anexos")
-        else:
-            print(f"[{datetime.now()}] SAT sin respuesta, manteniendo mapa hardcodeado")
+        if r.status_code != 200:
+            print(f"[{datetime.now()}] Página SAT respondió HTTP {r.status_code}; se conserva el mapa actual")
+            return
+        nuevo_o, nuevo_a = extraer_mapas(r.text)
+        if not nuevo_o:
+            print(f"[{datetime.now()}] Página SAT sin enlaces a oficios reconocibles; se conserva el mapa actual")
+            return
+        # Sumar, no reemplazar: la página ya no lista todos los oficios históricos
+        # (dic-2026: 78 del mapa fijo ya no aparecen). Para números que ya están en el
+        # mapa manda el mapa (revisado a mano; un número puede tener PDF de varias
+        # etapas); de la página solo se agregan números nuevos.
+        antes_o, antes_a = len(oficios_map), len(anexos_map)
+        oficios_map = {**nuevo_o, **oficios_map}
+        anexos_map  = {**nuevo_a, **anexos_map}
+        print(f"[{datetime.now()}] Mapa actualizado: {len(oficios_map)} oficios (+{len(oficios_map)-antes_o}), "
+              f"{len(anexos_map)} anexos (+{len(anexos_map)-antes_a}); en la página: {len(nuevo_o)}/{len(nuevo_a)}")
     except Exception as e:
         print(f"[{datetime.now()}] Error al actualizar mapa: {e} — usando mapa hardcodeado")
 
+_candado_listado = asyncio.Lock()
+
 async def actualizar_listado():
+    """Evita dos descargas a la vez (scheduler interno, cron externo o arranque):
+    ambas reescribirían contribuyentes_tmp al mismo tiempo."""
+    if _candado_listado.locked():
+        print(f"[{datetime.now()}] Ya hay una actualización del listado en curso; se omite esta")
+        return
+    async with _candado_listado:
+        await _actualizar_listado()
+
+async def _actualizar_listado():
     print(f"[{datetime.now()}] Descargando listado SAT...")
     try:
         async with httpx.AsyncClient(timeout=120) as h:
@@ -1334,13 +1381,18 @@ async def resolver_oficio(num: str):
     oficio_fname = oficios_map.get(num)
     anexo_fname  = anexos_map.get(num)
     if oficio_fname:
-        return {"url": BASE_PDF + oficio_fname,
-                "anexo_url": BASE_PDF + anexo_fname if anexo_fname else None,
+        return {"url": url_pdf(oficio_fname),
+                "anexo_url": url_pdf(anexo_fname) if anexo_fname else None,
                 "fallback": False}
     return {"url": SAT_PAGE, "anexo_url": None, "fallback": True}
 
-@app.get("/actualizar-oficios")
-async def forzar_actualizacion():
+@app.post("/actualizar-oficios")
+async def forzar_actualizacion(x_actualizar_token: str = Header(default="")):
+    """Actualiza solo el mapa de oficios. Requiere el mismo token que /actualizar."""
+    if not ACTUALIZAR_TOKEN:
+        raise HTTPException(503, "ACTUALIZAR_TOKEN no configurado")
+    if not secrets.compare_digest(x_actualizar_token, ACTUALIZAR_TOKEN):
+        raise HTTPException(403, "Token inválido")
     await actualizar_mapa_oficios()
     return {"ok": True, "oficios_mapeados": len(oficios_map), "anexos_mapeados": len(anexos_map)}
 
