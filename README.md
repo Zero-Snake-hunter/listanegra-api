@@ -57,5 +57,5 @@ MONGO_URI="mongodb+srv://..." uvicorn main:app --reload
 `MONGO_URI` es obligatorio (sin él el cliente de Mongo no arranca). Si Mongo no
 responde al arrancar, la API sube igual y lo registra en el log.
 
-`index.html` en este repo es una copia vieja de `main.py` (histórico); el
-frontend real vive en `listanegra-69b`.
+El frontend vive en el repo `listanegra-69b`. (Hasta dic-2026 había aquí un
+`index.html` que era una copia vieja de `main.py`; se borró. Queda en el historial de git.)
