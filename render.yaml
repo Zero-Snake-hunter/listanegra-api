@@ -1,0 +1,23 @@
+# Blueprint de Render para la API de Lista Negra 69-B.
+# Servicio web gratis: duerme tras 15 min sin peticiones; la primera consulta
+# lo despierta (~30-60 s). La página llama a /status al abrir, así que suele
+# estar despierto cuando el usuario termina de escribir el RFC.
+services:
+  - type: web
+    name: listanegra-api
+    runtime: python
+    plan: free
+    branch: main
+    autoDeploy: true
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      # Connection string de MongoDB Atlas: Render lo pide al crear el Blueprint.
+      - key: MONGO_URI
+        sync: false
+      # Token del cron semanal (POST /actualizar). Render lo genera; copiarlo
+      # también como secreto del Worker en cron/ (ver README).
+      - key: ACTUALIZAR_TOKEN
+        generateValue: true

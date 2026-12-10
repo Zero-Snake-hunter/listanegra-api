@@ -1,0 +1,13 @@
+name = "listanegra-cron"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = false
+
+# Lunes 08:00 UTC = lunes 02:00 en Ciudad de México (sin horario de verano).
+[triggers]
+crons = ["0 8 * * 1"]
+
+[vars]
+API_URL = "https://listanegra-api.onrender.com"   # ajustar si Render asigna otra URL
+
+# Secreto (no va aquí): npx wrangler secret put ACTUALIZAR_TOKEN
