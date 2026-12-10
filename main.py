@@ -1,14 +1,19 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, BackgroundTasks, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from motor.motor_asyncio import AsyncIOMotorClient
-import httpx, pandas as pd, io, os, asyncio, re
+import httpx, pandas as pd, io, os, asyncio, re, secrets
 from datetime import datetime
 
 app = FastAPI(title="Lista Negra 69-B API")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET"])
 
 MONGO_URI = os.environ.get("MONGO_URI", "")
+# Token para POST /actualizar (cron externo). Sin él, el endpoint queda cerrado.
+ACTUALIZAR_TOKEN = os.environ.get("ACTUALIZAR_TOKEN", "")
+# Si el CSV trae menos filas que esto, se considera una descarga fallida
+# y NO se toca la base (el listado real ronda 14,000 registros).
+MIN_REGISTROS = 1000
 SAT_CSV = "https://wu1agsprosta001.blob.core.windows.net/agsc-publicaciones/Datos_abiertos/Documents_AGAFF/Listado_completo_69-B.csv"
 SAT_PAGE = "https://www.gob.mx/sat/acciones-y-programas/notificacion-a-contribuyentes-con-operaciones-presuntamente-inexistentes-y-listados-definitivos-333336"
 BASE_PDF = "http://omawww.sat.gob.mx/informacionfiscal/Documents/"
@@ -1219,6 +1224,7 @@ async def actualizar_listado():
     try:
         async with httpx.AsyncClient(timeout=120) as h:
             r = await h.get(SAT_CSV, headers={"User-Agent": "Mozilla/5.0"})
+        r.raise_for_status()
         df = pd.read_csv(io.StringIO(r.content.decode("latin-1")), header=2)
         df = df.iloc[1:]
         df.columns = [
@@ -1230,10 +1236,26 @@ async def actualizar_listado():
         ]
         df = df.dropna(subset=["rfc"]).fillna("")
         docs = df.to_dict(orient="records")
-        col = db["contribuyentes"]
-        await col.drop()
-        await col.insert_many(docs)
-        await col.create_index("rfc")
+        if len(docs) < MIN_REGISTROS:
+            print(f"[{datetime.now()}] CSV con solo {len(docs)} registros: se conserva la base actual")
+            return
+        # Se carga en una colección temporal y se renombra al final: si algo
+        # falla a medias, la colección pública queda intacta.
+        tmp = db["contribuyentes_tmp"]
+        await tmp.drop()
+        await tmp.insert_many(docs)
+        await tmp.create_index("rfc")
+        try:
+            await tmp.rename("contribuyentes", dropTarget=True)
+        except Exception as e:
+            # Por si el cluster no permite renombrar: método anterior, ya
+            # con los datos validados.
+            print(f"[{datetime.now()}] rename no disponible ({e}); reemplazo directo")
+            col = db["contribuyentes"]
+            await col.drop()
+            await col.insert_many(docs)
+            await col.create_index("rfc")
+            await tmp.drop()
         total = len(docs)
         await db["meta"].find_one_and_replace(
             {"_id": "info"},
@@ -1257,9 +1279,15 @@ async def startup():
     scheduler.add_job(actualizar_mapa_oficios, "cron", day_of_week="mon", hour=3)
     scheduler.start()
 
-    total = await db["contribuyentes"].count_documents({})
+    # Si Mongo falla, la app arranca igual (las consultas darán error) en
+    # lugar de caer en un bucle de reinicios.
+    try:
+        total = await db["contribuyentes"].count_documents({})
+    except Exception as e:
+        print(f"ERROR: no se pudo leer MongoDB al arrancar: {e}")
+        return
     if total == 0:
-        await actualizar_listado()
+        asyncio.create_task(actualizar_listado())
     else:
         print(f"Base existente: {total} registros")
 
@@ -1315,3 +1343,18 @@ async def resolver_oficio(num: str):
 async def forzar_actualizacion():
     await actualizar_mapa_oficios()
     return {"ok": True, "oficios_mapeados": len(oficios_map), "anexos_mapeados": len(anexos_map)}
+
+async def _actualizar_todo():
+    await actualizar_listado()
+    await actualizar_mapa_oficios()
+
+@app.post("/actualizar", status_code=202)
+async def actualizar(background: BackgroundTasks, x_actualizar_token: str = Header(default="")):
+    """Lo llama el cron semanal externo (cron/ en este repo). En el plan gratis
+    de Render el servicio duerme y el scheduler interno no corre."""
+    if not ACTUALIZAR_TOKEN:
+        raise HTTPException(503, "ACTUALIZAR_TOKEN no configurado")
+    if not secrets.compare_digest(x_actualizar_token, ACTUALIZAR_TOKEN):
+        raise HTTPException(403, "Token inválido")
+    background.add_task(_actualizar_todo)
+    return {"ok": True, "mensaje": "Actualización iniciada en segundo plano"}
