@@ -3,9 +3,11 @@ main = "worker.js"
 compatibility_date = "2026-12-01"
 workers_dev = false
 
-# Lunes 08:00 UTC = lunes 02:00 en Ciudad de México (sin horario de verano).
+# Lunes 08:00 UTC = lunes 02:00 en Ciudad de México (sin horario de verano): actualización.
+# Cada 10 min: ping a /status para que Render gratis no duerma (744 h/mes de las 750 gratis:
+# solo alcanza si es el único servicio gratis prendido en la cuenta de Render).
 [triggers]
-crons = ["0 8 * * 1"]
+crons = ["0 8 * * 1", "*/10 * * * *"]
 
 [vars]
 API_URL = "https://listanegra-api.onrender.com"   # ajustar si Render asigna otra URL
